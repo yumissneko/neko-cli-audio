@@ -1,5 +1,5 @@
 use std::env;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 fn main() {
     let command : Option<String> = env::args().nth(1);
@@ -10,32 +10,21 @@ fn main() {
                 "play" => match arg {
                     Some(query) => {
                         let search_term = format!("ytsearch1:{}", query);
-                        let result = Command::new("yt-dlp")
-                                .arg("--print")
-                                .arg("%(webpage_url)s")
-                                .arg(&search_term)
-                                .output();
-                        match result {
-                            Ok(output) => {
-                            let url = String::from_utf8_lossy(&output.stdout)
-                            .trim()
-                            .to_string();
-                            println!("playing {}", url);
-                            let play = Command::new("mpv.com")
-                            .arg("--no-video")
-                            .arg("--term-osd-bar")
-                            .arg("--ytdl-format=bestaudio")
-                            .arg(&url)
-                            .spawn();
-                            match play {
-                                    Ok(_) => println!("Playing {}", query),
-                                    Err(e) => println!("Failed to start mpv: {}", e),
-                                }
-                            }
-                            Err(e) => {
-                                println!("{}", e);
-                            }
-                        }
+                        //yt-dlp -f bestaudio -o - "ytsearch1:24songs" | mpv.com --no-video --term-osd-bar -
+                        let mut yt_dlp = Command::new("yt-dlp")
+                        .arg("-f").arg("bestaudio").arg("-o").arg("-")
+                        .arg(&search_term)
+                        .stdout(Stdio::piped()).spawn()
+                        .expect("Failed to start yt-dlp service");
+
+                        let mut mpv = Command::new("mpv.com")
+                        .arg("--no-video")
+                        .arg("--term-osd-bar")
+                        .arg("-")
+                        .stdin(yt_dlp.stdout.take().unwrap()).spawn()
+                        .expect("Failed to start mpv service");
+
+                        mpv.wait().unwrap();
                     }
                     None => println!("Usage: neko play <query>"),
                 }
