@@ -1,7 +1,9 @@
 use std::env;
 use std::io::{self, Write};
+use std::sync::{Arc, Mutex};
 use std::thread;
 mod player;
+mod queue;
 
 fn main() {
     let command : Option<String> = env::args().nth(1);
@@ -9,17 +11,30 @@ fn main() {
     match command {
         Some(cmd) => {
             match cmd.as_str() {
-                "play" => match arg {
-                    Some(query) => {
-                        player::stream_audio(query);
-                    }
-                    None => println!("Usage: neko play <query>"),
+                "help" => {
+                    println!("will add documentation here, later");
                 }
-                _ => println!("ask for ?help"),
+                _ => println!("ask for <help>"),
             }
         }
         None => {
             println!("Welcome to Neko! A CLI audio player");
+            let queue = Arc::new(Mutex::new(queue::Queue::new()));
+            let player_queue = Arc::clone(&queue);
+            thread::spawn(move || {
+                loop {
+                    let mut song_to_play = None;
+                    {
+                        let mut q = player_queue.lock().unwrap();
+                        song_to_play = q.get_next();
+                    }
+                    if let Some(song) = song_to_play {
+                        player::stream_audio(song);
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                    }
+                }
+            });
             loop {
                 print!("neko> ");
                 io::stdout().flush().unwrap();
@@ -30,11 +45,10 @@ fn main() {
                     println!("Goodbye!");
                     break;
                 }
-                else if command.starts_with("play ") {
-                    let query = command[5..].trim().to_string();
-                    thread::spawn(move || {
-                        player::stream_audio(query);
-                    });
+                else if command.starts_with("add ") {
+                    let query = command[4..].trim().to_string();
+                    let mut q = queue.lock().unwrap();
+                    q.add(query);
                 }
                 else {
                     println!("Usage: neko <command> [args]");
@@ -42,4 +56,4 @@ fn main() {
             }
         },
     }
-}
+}    
