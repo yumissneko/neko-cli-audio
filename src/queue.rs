@@ -16,4 +16,9 @@ impl Queue {
     pub fn get_next(&mut self) -> Option<String> {
         self.songs.pop_front()
     }
+    pub fn list(&self) {
+        for (i, song) in self.songs.iter().enumerate() {
+            println!("{} : {}", i + 1, song);
+        }
+    }
 }

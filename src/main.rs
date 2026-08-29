@@ -50,6 +50,13 @@ fn main() {
                     let mut q = queue.lock().unwrap();
                     q.add(query);
                 }
+                else if command == "list" {
+                    let q = queue.lock().unwrap();
+                    q.list();
+                }
+                else if command == "skip" {
+                    
+                }
                 else {
                     println!("Usage: neko <command> [args]");
                 }
