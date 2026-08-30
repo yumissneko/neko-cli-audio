@@ -21,6 +21,8 @@ fn main() {
             println!("Welcome to Neko! A CLI audio player");
             let queue = Arc::new(Mutex::new(queue::Queue::new()));
             let player_queue = Arc::clone(&queue);
+            let skip_flag = Arc::new(Mutex::new(false));
+            let player_skip = Arc::clone(&skip_flag);
             thread::spawn(move || {
                 loop {
                     let mut song_to_play = None;
@@ -29,7 +31,7 @@ fn main() {
                         song_to_play = q.get_next();
                     }
                     if let Some(song) = song_to_play {
-                        player::stream_audio(song);
+                        player::stream_audio(song, &player_skip);
                     } else {
                         std::thread::sleep(std::time::Duration::from_millis(500));
                     }
@@ -55,7 +57,8 @@ fn main() {
                     q.list();
                 }
                 else if command == "skip" {
-                    
+                    let mut skip = skip_flag.lock().unwrap();
+                    *skip = true;
                 }
                 else {
                     println!("Usage: neko <command> [args]");
