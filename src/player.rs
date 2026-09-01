@@ -18,6 +18,7 @@ pub fn stream_audio(query: String, skip_flag : &Arc<Mutex<bool>>) {
     let mut mpv = Command::new("mpv.exe")
                     .arg("--no-video")
                     .arg("--really-quiet")
+                    .arg(r"--input-ipc-server=\\.\pipe\neko-mpv")
                     .arg("-")
                     .stdin(yt_dlp.stdout.take().unwrap()).spawn()
                     .expect("Failed to start mpv service");

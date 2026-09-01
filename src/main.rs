@@ -60,6 +60,26 @@ fn main() {
                     let mut skip = skip_flag.lock().unwrap();
                     *skip = true;
                 }
+                else if command == "pause" {
+                    if let Ok(mut pipe) = std::fs::OpenOptions::new().write(true).open(r"\\.\pipe\neko-mpv") {
+                        let _ = pipe.write_all(b"{\"command\": [\"set_property\", \"pause\", true]}\n");
+                        println!("Paused");
+                    } else {
+                        println!("Failed to connect to player");
+                    }
+                }
+                else if command == "resume" {
+                    if let Ok(mut pipe) = std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(r"\\.\pipe\neko-mpv") {
+                        let _ = pipe.write_all(
+                            b"{\"command\": [\"set_property\", \"pause\", false]}\n"
+                        );
+                        println!("Resumed");
+                    } else {
+                        println!("Failed to connect to player");
+                    }
+                }
                 else {
                     println!("Usage: neko <command> [args]");
                 }
