@@ -23,6 +23,8 @@ fn main() {
             let player_queue = Arc::clone(&queue);
             let skip_flag = Arc::new(Mutex::new(false));
             let player_skip = Arc::clone(&skip_flag);
+            let current_song : Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+            let player_current = Arc::clone(&current_song);
             thread::spawn(move || {
                 loop {
                     let mut song_to_play = None;
@@ -31,14 +33,23 @@ fn main() {
                         song_to_play = q.get_next();
                     }
                     if let Some(song) = song_to_play {
+                        *player_current.lock().unwrap() = Some(song.clone());
                         player::stream_audio(song, &player_skip);
+                        *player_current.lock().unwrap() = None;
                     } else {
                         std::thread::sleep(std::time::Duration::from_millis(500));
                     }
                 }
             });
             loop {
-                print!("neko> ");
+                {
+                    let current = current_song.lock().unwrap();
+                    if let Some(song) = &*current {
+                        print!("neko [Playing : {}]> ", song);
+                    } else {
+                        print!("neko> ");
+                    }
+                }
                 io::stdout().flush().unwrap();
                 let mut input = String::new();
                 io::stdin().read_line(&mut input).unwrap();
