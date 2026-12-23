@@ -6,11 +6,13 @@ Built as a hands-on Rust systems project, Neko uses multithreading, shared state
 
 ## Features
 
+- 🖥️ Full-screen terminal interface
 - 🔎 Search and stream audio from YouTube
 - 📋 Queue-based song management
 - ▶️ Sequential playback
 - ⏭️ Skip songs
 - ⏸️ Pause and resume playback
+- 🗑️ Remove songs or clear the queue
 - 🎵 Display currently playing song
 - 🧵 Multithreaded playback
 - 🔒 Thread-safe shared state using `Arc<Mutex<T>>`
@@ -20,32 +22,27 @@ Built as a hands-on Rust systems project, Neko uses multithreading, shared state
 
 ```mermaid
 flowchart TD
-    A[User / CLI] --> B[Main Thread]
+    A[User] --> B[Main Thread / TUI]
     B --> C[Shared Queue]
-    B --> D[Skip Flag]
+    B --> D[Shared Playback State]
     B --> E[MPV IPC]
 
     C --> F[Player Thread]
+    D <--> F
     F --> G[yt-dlp]
     G --> H[Audio Stream]
     H --> I[MPV]
-
-    F --> J[Current Song State]
-    B --> J
+    E --> I
 ```
 
 ## How It Works
 
 Neko separates user interaction from audio playback using two threads:
 
-* **Main thread** handles CLI input and queue commands.
+* **Main thread** draws the terminal interface and handles keyboard input.
 * **Player thread** continuously checks the queue and manages playback.
 
-Shared state between the threads is protected using Rust's:
-
-```text
-Arc<Mutex<T>>
-```
+Shared state between the threads is protected using Rust's `Arc<Mutex<T>>`.
 
 The audio pipeline is:
 
@@ -65,28 +62,44 @@ Pause and resume commands are sent directly to MPV using **JSON IPC over a Windo
 
 ## Requirements
 
-* [Rust](https://www.rust-lang.org/)
-* [yt-dlp](https://github.com/yt-dlp/yt-dlp)
-* [MPV](https://mpv.io/)
+Neko currently targets Windows. You need [Rust](https://www.rust-lang.org/), [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [MPV](https://mpv.io/).
 
-> Neko currently targets Windows. Make sure `yt-dlp` and `mpv.exe` are available in your system `PATH`.
+### 1. Install yt-dlp and MPV
+
+Open PowerShell and run:
+
+```powershell
+winget install yt-dlp.yt-dlp
+winget install shinchiro.mpv
+```
+
+### 2. Add MPV to your PATH
+
+The MPV package may not add itself to PATH. If it was installed in `C:\Program Files\MPV Player`, run this once:
+
+```powershell
+$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+[Environment]::SetEnvironmentVariable("Path", "$userPath;C:\Program Files\MPV Player", "User")
+```
+
+### 3. Check the installation
+
+Close and reopen your terminal, then run:
+
+```powershell
+yt-dlp --version
+mpv --version
+```
+
+Both should print a version number.
 
 ## Installation
-
-Clone the repository:
 
 ```bash
 git clone https://github.com/yumissneko/neko-cli-audio.git
 cd neko-cli-audio
-```
-
-Install Neko:
-
-```bash
 cargo install --path .
 ```
-
-Make sure `yt-dlp` and `mpv.exe` are available in your system `PATH`.
 
 ## Usage
 
@@ -96,50 +109,58 @@ Start Neko:
 neko
 ```
 
+To see the help text without opening the interface:
+
+```bash
+neko help
+```
+
+### Keybindings
+
+| Key               | Action                      |
+| ----------------- | --------------------------- |
+| `a`               | Add a song to the queue     |
+| `:`               | Open the command prompt     |
+| `Space`           | Pause or resume             |
+| `s` / `n`         | Skip the current song       |
+| `↑` `↓` / `k` `j` | Move through the queue      |
+| `d` / `Del`       | Remove the selected song    |
+| `c`               | Clear the queue             |
+| `?`               | Show or hide help           |
+| `q` / `Ctrl+C`    | Quit Neko                   |
+
 ### Commands
 
-| Command       | Description                          |
-| ------------- | ------------------------------------ |
-| `add <query>` | Add a song/search query to the queue |
-| `list`        | Display the current queue            |
-| `skip`        | Skip the currently playing song      |
-| `pause`       | Pause playback                       |
-| `resume`      | Resume playback                      |
-| `quit`        | Exit Neko                            |
+Press `:` and type a command:
 
-### Example
+| Command            | Description                  |
+| ------------------ | ---------------------------- |
+| `add <query>`      | Add a song to the queue      |
+| `pause`            | Pause playback               |
+| `resume` / `play`  | Resume playback              |
+| `skip` / `next`    | Skip the current song        |
+| `remove <#>` / `rm <#>` | Remove a song by its number |
+| `clear`            | Clear the queue              |
+| `help`             | Show help                    |
+| `quit` / `exit`    | Exit Neko                    |
 
-```text
-neko> add "Carti - Magnolia"
-neko> add "Travis Scott - FE!N"
-neko> list
+## Troubleshooting
 
-1. Carti - Magnolia
-2. Travis Scott - FE!N
+If songs stop playing, update yt-dlp first:
 
-neko [Playing : Carti - Magnolia]> pause
-Paused
-
-neko [Playing : Carti - Magnolia]> resume
-Resumed
-
-neko [Playing : Carti - Magnolia]> skip
-neko [Playing : Travis Scott - FE!N]>
+```powershell
+winget upgrade yt-dlp.yt-dlp
 ```
 
 ## Technical Highlights
 
 ### Multithreading
 
-The CLI remains responsive while audio playback runs in a separate thread.
+The interface remains responsive while audio playback runs in a separate thread.
 
 ### Shared State
 
-The queue, skip state, and current playback state are shared safely between threads using:
-
-```rust
-Arc<Mutex<T>>
-```
+The queue and playback state (current song, pause, skip, quit and status messages) are shared safely between threads using `Arc<Mutex<T>>`.
 
 ### Process Management
 
@@ -166,7 +187,8 @@ MPV
 
 ```text
 src/
-├── main.rs       # CLI, commands, shared state and player thread
+├── main.rs       # Entry point, shared state and player thread
+├── ui.rs         # Terminal interface, keybindings and commands
 ├── player.rs     # yt-dlp + MPV playback
 └── queue.rs      # Queue implementation
 ```
