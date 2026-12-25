@@ -1,8 +1,11 @@
+use std::collections::HashSet;
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+
+use crate::queue::Track;
 
 /// Windows Named Pipe path exposed by MPV for JSON IPC commands.
 pub const MPV_PIPE_PATH: &str = r"\\.\pipe\neko-mpv";
@@ -51,6 +54,9 @@ pub struct PlaybackState {
     pub is_paused: bool,
     pub skip_requested: bool,
     pub quit_requested: bool,
+    pub autoplay: bool,
+    pub last_video_id: Option<String>,
+    pub played_ids: HashSet<String>,
     pub status: Option<StatusMessage>,
 }
 
@@ -61,6 +67,9 @@ impl PlaybackState {
             is_paused: false,
             skip_requested: false,
             quit_requested: false,
+            autoplay: true,
+            last_video_id: None,
+            played_ids: HashSet::new(),
             status: None,
         }
     }
@@ -68,6 +77,90 @@ impl PlaybackState {
     pub fn set_status(&mut self, msg: StatusMessage) {
         self.status = Some(msg);
     }
+}
+
+fn parse_track_line(line: &str) -> Option<(String, String)> {
+    let (id, title) = line.split_once('\t')?;
+    let id = id.trim();
+    let title = title.trim();
+    if id.is_empty() || title.is_empty() || id.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some((id.to_string(), title.to_string()))
+}
+
+fn select_next_related(
+    stdout: &str,
+    seed_id: &str,
+    excluded_ids: &HashSet<String>,
+) -> Option<Track> {
+    for line in stdout.lines() {
+        let Some((id, title)) = parse_track_line(line) else {
+            continue;
+        };
+        if id == seed_id || excluded_ids.contains(&id) {
+            continue;
+        }
+        return Some(Track::resolved_autoplay(id, title));
+    }
+    None
+}
+
+/// Resolves a search query or URL to its YouTube `(video_id, title)` via `yt-dlp`.
+pub fn resolve_track(query: &str) -> Result<(String, String), String> {
+    let target = if query.starts_with("http://") || query.starts_with("https://") {
+        query.to_string()
+    } else {
+        format!("ytsearch1:{query}")
+    };
+
+    let output = Command::new("yt-dlp")
+        .arg("--no-playlist")
+        .arg("--no-warnings")
+        .arg("--print")
+        .arg("%(id)s\t%(title)s")
+        .arg(&target)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("Failed to start yt-dlp: {e}"))?;
+
+    if !output.status.success() {
+        return Err(format!("Could not resolve track: {query}"));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout
+        .lines()
+        .find_map(parse_track_line)
+        .ok_or_else(|| format!("No results found for: {query}"))
+}
+
+/// Fetches the next unplayed related track from YouTube's Mix playlist for `seed_id`.
+pub fn fetch_related_track(
+    seed_id: &str,
+    excluded_ids: &HashSet<String>,
+) -> Result<Option<Track>, String> {
+    let mix_url = format!("https://www.youtube.com/watch?v={seed_id}&list=RD{seed_id}");
+    let output = Command::new("yt-dlp")
+        .arg("--flat-playlist")
+        .arg("--playlist-end")
+        .arg("25")
+        .arg("--no-warnings")
+        .arg("--print")
+        .arg("%(id)s\t%(title)s")
+        .arg(&mix_url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("Failed to start yt-dlp: {e}"))?;
+
+    if !output.status.success() {
+        return Err("Failed to fetch related tracks from YouTube Mix".to_string());
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(select_next_related(&stdout, seed_id, excluded_ids))
 }
 
 /// Sends a JSON IPC pause/resume command to the running MPV instance.
@@ -87,21 +180,21 @@ pub fn set_paused(paused: bool) -> Result<(), String> {
         .map_err(|e| format!("Failed to send IPC command to MPV: {e}"))
 }
 
-/// Streams audio for `query` via `yt-dlp` piped into `mpv.exe`, watching `playback` for skip/quit.
-pub fn stream_audio(query: String, playback: &Arc<Mutex<PlaybackState>>) -> Result<(), String> {
+/// Streams audio for `target` via `yt-dlp` piped into `mpv.exe`, watching `playback` for skip/quit.
+pub fn stream_audio(target: &str, playback: &Arc<Mutex<PlaybackState>>) -> Result<(), String> {
     {
         let mut state = playback.lock().unwrap();
         state.skip_requested = false;
         state.is_paused = false;
     }
 
-    let search_term = format!("ytsearch1:{}", query);
     let mut yt_dlp = Command::new("yt-dlp")
+        .arg("--no-playlist")
         .arg("-f")
         .arg("bestaudio")
         .arg("-o")
         .arg("-")
-        .arg(&search_term)
+        .arg(target)
         .arg("--quiet")
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
@@ -175,4 +268,47 @@ pub fn stream_audio(query: String, playback: &Arc<Mutex<PlaybackState>>) -> Resu
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_track_line_handles_valid_and_invalid_lines() {
+        assert_eq!(
+            parse_track_line("abc123\tMy Song - Artist"),
+            Some(("abc123".to_string(), "My Song - Artist".to_string()))
+        );
+        assert_eq!(parse_track_line("missing_tab"), None);
+        assert_eq!(parse_track_line("\tempty id"), None);
+        assert_eq!(parse_track_line("id_only\t   "), None);
+        assert_eq!(parse_track_line("bad id\ttitle"), None);
+    }
+
+    #[test]
+    fn select_next_related_skips_seed_and_excluded_ids() {
+        let stdout = "\
+seed1\tSeed Song
+played1\tAlready Played
+fresh1\tNext Fresh Song
+fresh2\tAnother Fresh Song
+";
+        let mut excluded = HashSet::new();
+        excluded.insert("played1".to_string());
+
+        let next = select_next_related(stdout, "seed1", &excluded).unwrap();
+        assert_eq!(next.id.as_deref(), Some("fresh1"));
+        assert_eq!(next.title, "Next Fresh Song");
+        assert!(next.is_autoplay);
+    }
+
+    #[test]
+    fn select_next_related_returns_none_when_exhausted() {
+        let stdout = "seed1\tSeed Song\nplayed1\tAlready Played\n";
+        let mut excluded = HashSet::new();
+        excluded.insert("played1".to_string());
+
+        assert!(select_next_related(stdout, "seed1", &excluded).is_none());
+    }
 }
