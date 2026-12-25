@@ -12,7 +12,7 @@ use ratatui::widgets::{
 use ratatui::{DefaultTerminal, Frame};
 
 use crate::player::{self, PlaybackState, StatusLevel, StatusMessage};
-use crate::queue::Queue;
+use crate::queue::{Queue, Track};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InputMode {
@@ -112,6 +112,7 @@ impl TuiApp {
             }
             KeyCode::Char(' ') => self.toggle_pause(),
             KeyCode::Char('s') | KeyCode::Char('n') => self.skip_current(),
+            KeyCode::Char('r') => self.toggle_autoplay(),
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
             KeyCode::Char('d') | KeyCode::Delete => self.remove_selected(),
@@ -227,6 +228,28 @@ impl TuiApp {
         }
     }
 
+    fn toggle_autoplay(&self) {
+        let mut state = self.playback.lock().unwrap();
+        state.autoplay = !state.autoplay;
+        let msg = if state.autoplay {
+            StatusMessage::success("Autoplay enabled")
+        } else {
+            StatusMessage::info("Autoplay disabled")
+        };
+        state.set_status(msg);
+    }
+
+    fn set_autoplay(&self, enabled: bool) {
+        let mut state = self.playback.lock().unwrap();
+        state.autoplay = enabled;
+        let msg = if enabled {
+            StatusMessage::success("Autoplay enabled")
+        } else {
+            StatusMessage::info("Autoplay disabled")
+        };
+        state.set_status(msg);
+    }
+
     fn move_selection(&mut self, delta: isize) {
         let len = self.queue.lock().unwrap().len();
         if len == 0 {
@@ -246,7 +269,7 @@ impl TuiApp {
 
         let removed = self.queue.lock().unwrap().remove(idx);
         match removed {
-            Some(song) => self.set_status(StatusMessage::info(format!("Removed: {song}"))),
+            Some(song) => self.set_status(StatusMessage::info(format!("Removed: {}", song.title))),
             None => self.set_status(StatusMessage::error("Selected track is no longer queued")),
         }
     }
@@ -276,6 +299,12 @@ impl TuiApp {
             "skip" | "next" => self.skip_current(),
             "pause" => self.set_pause_explicit(true),
             "resume" | "play" => self.set_pause_explicit(false),
+            "autoplay" => match arg {
+                "" | "toggle" => self.toggle_autoplay(),
+                "on" | "enable" => self.set_autoplay(true),
+                "off" | "disable" => self.set_autoplay(false),
+                _ => self.set_status(StatusMessage::error("Usage: autoplay [on|off]")),
+            },
             "clear" => self.clear_queue(),
             "help" => self.show_help = true,
             "quit" | "exit" => self.request_quit(),
@@ -284,7 +313,10 @@ impl TuiApp {
                     let removed = self.queue.lock().unwrap().remove(n - 1);
                     match removed {
                         Some(song) => {
-                            self.set_status(StatusMessage::info(format!("Removed #{n}: {song}")));
+                            self.set_status(StatusMessage::info(format!(
+                                "Removed #{n}: {}",
+                                song.title
+                            )));
                         }
                         None => self.set_status(StatusMessage::error(format!(
                             "Track #{n} is out of range"
@@ -311,17 +343,18 @@ impl TuiApp {
             ])
             .split(frame.area());
 
-        let (current_song, is_paused, status) = {
+        let (current_song, is_paused, autoplay, status) = {
             let state = self.playback.lock().unwrap();
             (
                 state.current_song.clone(),
                 state.is_paused,
+                state.autoplay,
                 state.status.clone(),
             )
         };
         let queue_items = self.queue.lock().unwrap().items();
 
-        self.render_banner(frame, chunks[0], current_song.is_some(), is_paused);
+        self.render_banner(frame, chunks[0], current_song.is_some(), is_paused, autoplay);
         self.render_now_playing(frame, chunks[1], current_song.as_deref(), is_paused);
         self.render_queue(frame, chunks[2], &queue_items);
         self.render_prompt_and_status(frame, chunks[3], status.as_ref());
@@ -332,13 +365,26 @@ impl TuiApp {
         }
     }
 
-    fn render_banner(&self, frame: &mut Frame, area: Rect, is_playing: bool, is_paused: bool) {
+    fn render_banner(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        is_playing: bool,
+        is_paused: bool,
+        autoplay: bool,
+    ) {
         let (badge_label, badge_color) = if !is_playing {
             (" ⏹ IDLE ", Color::DarkGray)
         } else if is_paused {
             (" ⏸ PAUSED ", Color::Yellow)
         } else {
             (" ▶ PLAYING ", Color::Green)
+        };
+
+        let (auto_label, auto_color) = if autoplay {
+            (" ↻ AUTOPLAY ", Color::Cyan)
+        } else {
+            (" ↻ AUTO: OFF ", Color::DarkGray)
         };
 
         let lines = vec![
@@ -361,6 +407,14 @@ impl TuiApp {
                     Style::default()
                         .fg(Color::Black)
                         .bg(badge_color)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(" "),
+                Span::styled(
+                    auto_label,
+                    Style::default()
+                        .fg(Color::Black)
+                        .bg(auto_color)
                         .add_modifier(Modifier::BOLD),
                 ),
             ]),
@@ -448,7 +502,7 @@ impl TuiApp {
         frame.render_widget(widget, area);
     }
 
-    fn render_queue(&mut self, frame: &mut Frame, area: Rect, queue_items: &[String]) {
+    fn render_queue(&mut self, frame: &mut Frame, area: Rect, queue_items: &[Track]) {
         let title = if queue_items.is_empty() {
             " Queue (empty) ".to_string()
         } else {
@@ -494,13 +548,17 @@ impl TuiApp {
             .iter()
             .enumerate()
             .map(|(i, song)| {
-                ListItem::new(Line::from(vec![
+                let mut spans = vec![
                     Span::styled(
                         format!("{:>2}. ", i + 1),
                         Style::default().fg(Color::Yellow),
                     ),
-                    Span::styled(song.as_str(), Style::default().fg(Color::White)),
-                ]))
+                    Span::styled(song.title.as_str(), Style::default().fg(Color::White)),
+                ];
+                if song.is_autoplay {
+                    spans.push(Span::styled(" [auto]", Style::default().fg(Color::Magenta)));
+                }
+                ListItem::new(Line::from(spans))
             })
             .collect();
 
@@ -616,6 +674,8 @@ impl TuiApp {
             Span::styled(" Pause/Resume  ", desc_style),
             Span::styled("[s]", key_style),
             Span::styled(" Skip  ", desc_style),
+            Span::styled("[r]", key_style),
+            Span::styled(" Autoplay  ", desc_style),
             Span::styled("[↑/↓]", key_style),
             Span::styled(" Select  ", desc_style),
             Span::styled("[d]", key_style),
@@ -664,6 +724,10 @@ impl TuiApp {
                 Span::raw("Skip current track"),
             ]),
             Line::from(vec![
+                Span::styled("  r          ", key_style),
+                Span::raw("Toggle radio autoplay"),
+            ]),
+            Line::from(vec![
                 Span::styled("  ↑/↓ or j/k ", key_style),
                 Span::raw("Select track in queue"),
             ]),
@@ -692,6 +756,10 @@ impl TuiApp {
             Line::from(vec![
                 Span::styled("  skip / next  ", cmd_style),
                 Span::raw("Skip current track"),
+            ]),
+            Line::from(vec![
+                Span::styled("  autoplay     ", cmd_style),
+                Span::raw("Toggle autoplay (or: autoplay on|off)"),
             ]),
             Line::from(vec![
                 Span::styled("  remove <#>   ", cmd_style),
